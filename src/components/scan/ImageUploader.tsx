@@ -1,11 +1,10 @@
 'use client';
 
-import React, { useState, useRef, ChangeEvent } from 'react';
+import React, { useState, useRef, ChangeEvent, DragEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n/context';
 import { ImageQualityReport } from '@/lib/types';
 import { analyzeImageQuality } from '@/lib/ocr/preprocessor';
-import { parsePrescriptionText } from '@/lib/ocr/parser';
 import { getAllBrandMedicines, savePrescription } from '@/lib/prescription-store';
 import { SAMPLE_PRESETS } from '@/lib/sample-data';
 import { ImageEditorModal } from './ImageEditorModal';
@@ -22,6 +21,11 @@ import {
   FileImage,
   RefreshCw,
   Crop,
+  X,
+  ShieldCheck,
+  SunMedium,
+  Focus,
+  FileText,
 } from 'lucide-react';
 
 export function ImageUploader() {
@@ -34,13 +38,17 @@ export function ImageUploader() {
   const [isAnalyzingQuality, setIsAnalyzingQuality] = useState(false);
   const [isProcessingOcr, setIsProcessingOcr] = useState(false);
   const [ocrStep, setOcrStep] = useState<number>(0);
+  const [isDragging, setIsDragging] = useState(false);
 
   const [scanError, setScanError] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Downscale and compress image to avoid hitting Vercel payload limits and localStorage quotas
+  const formatScore = (val: number) =>
+    language === 'bn' ? `${toBangla(val)}/১০০` : `${val}/100`;
+
+  // Downscale and compress image to avoid hitting payload limits and localStorage quotas
   const downscaleImageFile = async (file: File, maxDim = 1600, quality = 0.82): Promise<string> => {
     return new Promise((resolve) => {
       const reader = new FileReader();
@@ -103,11 +111,11 @@ export function ImageUploader() {
     }
   };
 
-  // Handle File Selection with auto-compression
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const processSelectedFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setScanError('Please upload a valid image file (JPG, PNG, or WEBP).');
+      return;
+    }
     setScanError(null);
     const optimizedDataUrl = await downscaleImageFile(file);
     if (optimizedDataUrl) {
@@ -115,6 +123,42 @@ export function ImageUploader() {
       setSelectedPresetId('');
       await runQualityCheck(optimizedDataUrl);
     }
+  };
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await processSelectedFile(file);
+    e.target.value = '';
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await processSelectedFile(file);
+    }
+  };
+
+  const handleClearImage = () => {
+    setSelectedImage(null);
+    setSelectedPresetId('');
+    setQualityReport(null);
+    setScanError(null);
   };
 
   const runQualityCheck = async (imgSource: string) => {
@@ -129,7 +173,6 @@ export function ImageUploader() {
     }
   };
 
-  // Select Sample Preset
   const handleSelectPreset = async (presetId: string) => {
     const preset = SAMPLE_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -147,14 +190,11 @@ export function ImageUploader() {
     setIsProcessingOcr(true);
     setOcrStep(1);
 
-    // Step 1: Preprocessing
     await new Promise((resolve) => setTimeout(resolve, 400));
     setOcrStep(2);
 
     const database = getAllBrandMedicines();
     const newId = `rx-${Date.now()}`;
-
-    // Check if preset selected
     const activePreset = SAMPLE_PRESETS.find((p) => p.id === selectedPresetId);
 
     let parsedItems: any[] = [];
@@ -176,7 +216,6 @@ export function ImageUploader() {
         boundingBox: m.box,
       }));
     } else {
-      // Step 2: Clinical Vision Extraction
       try {
         const blob = dataURLtoBlob(selectedImage);
         const formData = new FormData();
@@ -194,7 +233,7 @@ export function ImageUploader() {
         } else {
           const errMsg =
             scanData.error ||
-            'Could not clearly recognize medicines from this prescription. Please use the Crop tool to frame the medicine area and retry.';
+            'Could not clearly recognize medicines from this prescription. Please crop the medicine area and retry.';
           setScanError(errMsg);
           setIsProcessingOcr(false);
           return;
@@ -229,7 +268,6 @@ export function ImageUploader() {
 
     savePrescription(newPrescription);
 
-    // Sync to PostgreSQL database in background
     fetch('/api/prescriptions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -253,249 +291,416 @@ export function ImageUploader() {
     router.push(`/scan/review/${newId}`);
   };
 
+  const blurOk = (qualityReport?.blurScore ?? 0) >= 55;
+  const contrastOk = (qualityReport?.contrastScore ?? 0) >= 45;
+
   return (
-    <div className="space-y-6">
-      
-      {/* Main Upload / Camera & Quality Inspection Box */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        
-        {/* Left 7 Cols: Image Preview or Dropzone */}
-        <div className="lg:col-span-7 space-y-4">
-          <div className="p-6 rounded-2xl bg-white dark:bg-slate-800 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-brand-500 dark:hover:border-brand-500 transition-colors flex flex-col items-center justify-center min-h-[380px] text-center relative overflow-hidden group">
-            
-            {selectedImage ? (
-              <div className="relative w-full flex flex-col items-center">
-                <div className="relative max-h-[340px] w-full flex items-center justify-center bg-slate-100 dark:bg-slate-900/60 rounded-xl overflow-hidden p-2">
-                  <img
-                    src={selectedImage}
-                    alt="Prescription Preview"
-                    className="max-h-[320px] w-auto object-contain rounded-lg shadow-sm"
-                  />
-
-                  {/* OCR Scan Line Animation when processing */}
-                  {isProcessingOcr && (
-                    <div className="absolute inset-x-0 h-1 bg-brand-500 shadow-[0_0_12px_#0d9488] animate-scan-line pointer-events-none" />
-                  )}
+    <div className="space-y-8">
+      {/* Main 2-Column Studio */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left 7 Cols: Upload Dropzone / Prescription Stage */}
+        <div className="lg:col-span-7 space-y-5">
+          {selectedImage ? (
+            <div className="rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+              {/* Stage Top Bar */}
+              <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <FileImage className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+                  <span>
+                    {selectedPresetId
+                      ? language === 'bn'
+                        ? 'নমুনা প্রেসক্রিপশন লোড হয়েছে'
+                        : 'Sample Prescription Loaded'
+                      : language === 'bn'
+                      ? 'আপলোড করা প্রেসক্রিপশন'
+                      : 'Uploaded Prescription'}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleClearImage}
+                  aria-label="Remove image"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{language === 'bn' ? 'মুছুন' : 'Remove'}</span>
+                </button>
+              </div>
 
-                {/* Floating Actions on Preview */}
-                <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
-                  <button
-                    type="button"
-                    onClick={() => setEditorOpen(true)}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-brand-600 hover:bg-brand-700 text-white shadow-xs transition-colors"
-                  >
-                    <Crop className="w-3.5 h-3.5" />
-                    <span>Crop Prescription Area</span>
-                  </button>
+              {/* Image Preview Canvas */}
+              <div className="p-4 sm:p-6 bg-slate-100/80 dark:bg-slate-900/70 flex items-center justify-center relative min-h-[340px]">
+                <img
+                  src={selectedImage}
+                  alt="Prescription Preview"
+                  className="max-h-[380px] w-auto object-contain rounded-lg shadow-sm border border-slate-200/80 dark:border-slate-700"
+                />
+                {isProcessingOcr && (
+                  <div className="absolute inset-x-4 h-1 bg-brand-500 shadow-[0_0_12px_#0d9488] animate-scan-line pointer-events-none" />
+                )}
+              </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setEditorOpen(true)}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 shadow-xs"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
-                    <span>Adjust Contrast</span>
-                  </button>
+              {/* Stage Action Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-slate-100 dark:border-slate-700/80 bg-white dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditorOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 transition-colors"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
+                  <span>{t('scan.openEditor')}</span>
+                </button>
 
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 shadow-xs"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                   >
                     <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Change Image</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4 max-w-sm">
-                <div className="w-16 h-16 rounded-2xl bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-400 flex items-center justify-center mx-auto shadow-xs">
-                  <UploadCloud className="w-8 h-8" />
-                </div>
-                <div>
-                  <h4 className="font-bold text-base text-slate-900 dark:text-white">
-                    {t('scan.dropzoneTitle')}
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    {t('scan.dropzoneSubtitle')}
-                  </p>
-                </div>
-                <div className="flex items-center justify-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2 rounded-xl text-xs font-bold bg-brand-600 hover:bg-brand-700 text-white shadow-xs transition-colors"
-                  >
-                    Browse Files
+                    <span>{language === 'bn' ? 'ছবি বদলান' : 'Replace'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setCameraOpen(true)}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 text-slate-800 dark:text-slate-200 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                   >
-                    <Camera className="w-4 h-4" />
-                    <span>{t('scan.useCamera')}</span>
+                    <Camera className="w-3.5 h-3.5 text-slate-500" />
+                    <span>{language === 'bn' ? 'ক্যামেরা' : 'Camera'}</span>
                   </button>
                 </div>
               </div>
-            )}
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleFileChange}
-            />
-          </div>
-        </div>
-
-        {/* Right 5 Cols: Quality Diagnostic & OCR Launch Action */}
-        <div className="lg:col-span-5 space-y-4 flex flex-col justify-between">
-          
-          {/* Quality Diagnostic Card */}
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xs space-y-4">
-            <div className="flex items-center justify-between">
-              <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                <FileImage className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-                <span>{t('scan.qualityCheckTitle')}</span>
-              </h4>
-              {isAnalyzingQuality ? (
-                <Loader2 className="w-4 h-4 text-brand-600 animate-spin" />
-              ) : qualityReport?.isAcceptable ? (
-                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">
-                  Optimal Quality
-                </span>
-              ) : (
-                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded-full">
-                  Needs Check
-                </span>
-              )}
             </div>
-
-            {/* Quality Gauges */}
-            <div className="space-y-3 pt-1">
-              
-              {/* Blur / Sharpness Gauge */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-600 dark:text-slate-300 font-medium">Text Sharpness</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {qualityReport ? toBangla(qualityReport.blurScore) : '--'}/১০০
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 rounded-full transition-all duration-300"
-                    style={{ width: `${qualityReport?.blurScore || 75}%` }}
-                  />
-                </div>
+          ) : (
+            <div
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className={`p-8 sm:p-10 rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center min-h-[380px] text-center ${
+                isDragging
+                  ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30 scale-[0.995]'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-brand-400 dark:hover:border-brand-600'
+              }`}
+            >
+              <div className="w-16 h-16 rounded-2xl bg-brand-50 dark:bg-brand-950/70 text-brand-600 dark:text-brand-400 flex items-center justify-center mb-4 border border-brand-100 dark:border-brand-900">
+                <UploadCloud className="w-8 h-8" />
               </div>
 
-              {/* Lighting & Contrast Gauge */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-600 dark:text-slate-300 font-medium">Lighting & Contrast</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {qualityReport ? toBangla(qualityReport.contrastScore) : '--'}/১০০
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                  <div
-                    className="h-full bg-sky-500 rounded-full transition-all duration-300"
-                    style={{ width: `${qualityReport?.contrastScore || 80}%` }}
-                  />
-                </div>
-              </div>
-
-            </div>
-
-            {/* Diagnostic advice */}
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 space-y-1">
-              <p className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{t('scan.blurGood')}</span>
+              <h2 className="font-heading font-bold text-lg text-slate-900 dark:text-white">
+                {t('scan.dropzoneTitle')}
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+                {t('scan.dropzoneSubtitle')}
               </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {t('scan.lightingGood')}
-              </p>
-            </div>
 
-          </div>
-
-          {/* Scan Error Banner */}
-          {scanError && (
-            <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs space-y-2 animate-in fade-in">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-bold text-xs">{scanError}</p>
-                  <p className="text-[11px] text-rose-600 dark:text-rose-300">
-                    Doctor handwriting is often easier for the AI to recognize when you crop out extra headers and background.
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-center gap-3 mt-6">
                 <button
                   type="button"
-                  onClick={() => setEditorOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition-colors"
                 >
-                  <Crop className="w-3.5 h-3.5" />
-                  <span>Crop Medicine Area</span>
+                  <UploadCloud className="w-4 h-4" />
+                  <span>{language === 'bn' ? 'ফাইল নির্বাচন করুন' : 'Browse Files'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setScanError(null)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors"
+                  onClick={() => setCameraOpen(true)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 transition-colors"
                 >
-                  Dismiss
+                  <Camera className="w-4 h-4" />
+                  <span>{t('scan.useCamera')}</span>
                 </button>
               </div>
             </div>
           )}
 
-          {/* Start OCR Button & Status */}
-          <div className="p-5 rounded-2xl bg-gradient-to-tr from-brand-900/90 to-slate-900 text-white shadow-md space-y-4">
-            <div>
-              <h4 className="font-bold text-base text-white">
-                {isProcessingOcr ? t('scan.processingOcr') : 'Ready for AI Medicine Extraction'}
-              </h4>
-              <p className="text-xs text-brand-200 mt-1">
-                {isProcessingOcr
-                  ? ocrStep === 1
-                    ? t('scan.processingStep1')
-                    : ocrStep === 2
-                    ? t('scan.processingStep2')
-                    : t('scan.processingStep3')
-                  : 'Execute TrOCR, entity extraction, and fuzzy drug matching in seconds.'}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={handleFileChange}
+          />
+
+          {/* Sample Prescriptions Strip */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {t('scan.samplePresets')}
               </p>
             </div>
-
-            <button
-              type="button"
-              disabled={isProcessingOcr || !selectedImage}
-              onClick={handleStartOcr}
-              className="w-full flex items-center justify-center gap-2 py-3 px-6 rounded-xl font-bold text-sm bg-gradient-to-r from-brand-500 to-teal-400 hover:from-brand-600 hover:to-teal-500 text-white shadow-lg active:scale-98 transition-all disabled:opacity-50"
-            >
-              {isProcessingOcr ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Processing (Step {ocrStep}/3)...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  <span>{t('scan.startOcr')}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {SAMPLE_PRESETS.map((preset) => {
+                const isSelected = selectedPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleSelectPreset(preset.id)}
+                    className={`text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 ${
+                      isSelected
+                        ? 'bg-brand-50/70 dark:bg-brand-950/40 border-brand-500 ring-1 ring-brand-500/40'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-brand-300 dark:hover:border-brand-700 hover:bg-slate-50/70 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <div
+                      className={`p-2 rounded-lg shrink-0 ${
+                        isSelected
+                          ? 'bg-brand-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <FileText className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {language === 'bn' ? preset.titleBn : preset.titleEn}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {preset.clinic} · {preset.medicines.length}{' '}
+                        {language === 'bn' ? 'টি ওষুধ' : 'medicines'}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-
         </div>
 
+        {/* Right 5 Cols: Quality Diagnostic & Extraction Action */}
+        <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-24">
+          {selectedImage ? (
+            <>
+              {/* Real Image Quality Diagnostic Card */}
+              <div className="p-5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                    <FileImage className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+                    <span>{t('scan.qualityCheckTitle')}</span>
+                  </h3>
+                  {isAnalyzingQuality ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-600" />
+                      <span>{language === 'bn' ? 'পরীক্ষা হচ্ছে...' : 'Checking...'}</span>
+                    </span>
+                  ) : qualityReport?.isAcceptable ? (
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 rounded-full">
+                      {language === 'bn' ? 'মান ভালো' : 'Optimal Quality'}
+                    </span>
+                  ) : qualityReport ? (
+                    <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-2.5 py-0.5 rounded-full">
+                      {language === 'bn' ? 'সংশোধন প্রয়োজন' : 'Needs Check'}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Quality Gauges */}
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        {language === 'bn' ? 'লেখার স্পষ্টতা' : 'Text Sharpness'}
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                        {qualityReport ? formatScore(qualityReport.blurScore) : '--'}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          blurOk ? 'bg-emerald-500' : 'bg-amber-500'
+                        }`}
+                        style={{ width: `${qualityReport?.blurScore ?? 0}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        {language === 'bn' ? 'আলো ও কনট্রাস্ট' : 'Lighting & Contrast'}
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                        {qualityReport ? formatScore(qualityReport.contrastScore) : '--'}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          contrastOk ? 'bg-sky-500' : 'bg-amber-500'
+                        }`}
+                        style={{ width: `${qualityReport?.contrastScore ?? 0}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Dynamic Diagnostic Advice */}
+                {qualityReport && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-700/80 text-xs space-y-1.5">
+                    <p className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      {blurOk ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <span>{blurOk ? t('scan.blurGood') : t('scan.blurWarning')}</span>
+                    </p>
+                    <p className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                      {contrastOk ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      )}
+                      <span>{contrastOk ? t('scan.lightingGood') : t('scan.lightingWarning')}</span>
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Scan Error Banner */}
+              {scanError && (
+                <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-bold">{scanError}</p>
+                      <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                        {language === 'bn'
+                          ? 'ওষুধের অংশটুকু ক্রপ করলে এআই আরও নির্ভুলভাবে পড়তে পারে।'
+                          : 'Cropping out extra headers and focusing on the medicine list improves recognition.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditorOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>{language === 'bn' ? 'ওষুধের অংশ ক্রপ করুন' : 'Crop Medicine Area'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScanError(null)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors"
+                    >
+                      {language === 'bn' ? 'বাতিল' : 'Dismiss'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Launch Card */}
+              <div className="p-5 rounded-2xl bg-slate-900 dark:bg-slate-950 border border-slate-800 text-white shadow-md space-y-4">
+                <div>
+                  <h3 className="font-heading font-bold text-base text-white">
+                    {isProcessingOcr
+                      ? t('scan.processingOcr')
+                      : language === 'bn'
+                      ? 'এআই দিয়ে ওষুধ শনাক্ত করুন'
+                      : 'Ready to Extract Medicines'}
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-1">
+                    {isProcessingOcr
+                      ? ocrStep === 1
+                        ? t('scan.processingStep1')
+                        : ocrStep === 2
+                        ? t('scan.processingStep2')
+                        : t('scan.processingStep3')
+                      : language === 'bn'
+                      ? 'হাতের লেখা পড়ে ওষুধের নাম, মাত্রা ও জেনেরিক তথ্য বের করা হবে।'
+                      : 'Reads handwriting, extracts dosage schedules, and matches Bangladeshi generics.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isProcessingOcr}
+                  onClick={handleStartOcr}
+                  className="w-full flex items-center justify-center gap-2 py-3 px-5 rounded-xl font-bold text-sm bg-brand-600 hover:bg-brand-500 text-white shadow-sm active:scale-[0.99] transition-all disabled:opacity-60"
+                >
+                  {isProcessingOcr ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>
+                        {language === 'bn'
+                          ? `প্রক্রিয়া চলছে (${toBangla(ocrStep)}/৩)...`
+                          : `Processing (Step ${ocrStep}/3)...`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>{t('scan.startOcr')}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </>
+          ) : (
+            /* Clean Empty-State Guidance Card (No fake bars or disabled CTA) */
+            <div className="p-6 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-sm space-y-5">
+              <div className="space-y-1">
+                <h3 className="font-heading font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-brand-600 dark:text-brand-400" />
+                  <span>
+                    {language === 'bn' ? 'নির্ভুল স্ক্যানের জন্য টিপস' : 'Tips for Best Accuracy'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {language === 'bn'
+                    ? 'ছবি আপলোড করলে এখানে স্বয়ংক্রিয় মান পরীক্ষা শুরু হবে।'
+                    : 'Upload or pick a sample prescription on the left to run quality checks and AI extraction.'}
+                </p>
+              </div>
+
+              <ul className="space-y-3 text-xs text-slate-700 dark:text-slate-300">
+                <li className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-700/60">
+                  <SunMedium className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {language === 'bn' ? 'উজ্জ্বল ও সমান আলো' : 'Bright, even lighting'}
+                    </p>
+                    <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                      {language === 'bn'
+                        ? 'কাগজের ওপর ছায়া বা ঝলকানি এড়িয়ে চলুন।'
+                        : 'Avoid heavy shadows or glare across the ink.'}
+                    </p>
+                  </div>
+                </li>
+                <li className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-700/60">
+                  <Focus className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {language === 'bn' ? 'সোজাসুজি পরিষ্কার ছবি' : 'Flat and in focus'}
+                    </p>
+                    <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                      {language === 'bn'
+                        ? 'ফোন সোজা ধরে পুরো ওষুধের তালিকা ফ্রেমে রাখুন।'
+                        : 'Hold the camera steady directly above the medicine list.'}
+                    </p>
+                  </div>
+                </li>
+                <li className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-700/60">
+                  <Crop className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-white">
+                      {language === 'bn' ? 'প্রয়োজনে ক্রপ ও কনট্রাস্ট ঠিক করুন' : 'Crop & enhance after upload'}
+                    </p>
+                    <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                      {language === 'bn'
+                        ? 'আপলোডের পর অপ্রয়োজনীয় অংশ কেটে বাদ দিতে পারবেন।'
+                        : 'You can crop headers and boost contrast before running AI.'}
+                    </p>
+                  </div>
+                </li>
+              </ul>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Editor Modal */}
@@ -521,7 +726,6 @@ export function ImageUploader() {
           runQualityCheck(img);
         }}
       />
-
     </div>
   );
 }

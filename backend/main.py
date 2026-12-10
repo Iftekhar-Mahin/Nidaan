@@ -154,6 +154,7 @@ app.add_middleware(
 class MatchRequest(BaseModel):
     text: str
     top_k: int = 5
+    context_categories: Optional[list[str]] = None
 
 
 class OcrLine(BaseModel):
@@ -265,12 +266,20 @@ async def match_medicine(req: MatchRequest):
     if not req.text or len(req.text.strip()) < 2:
         raise HTTPException(400, "Query text must be at least 2 characters")
 
-    result = match_drug(req.text.strip(), top_k=req.top_k)
+    result = match_drug(
+        req.text.strip(),
+        top_k=req.top_k,
+        context_categories=req.context_categories,
+    )
 
     return {
         "query": req.text,
         "bestMatch": result["bestMatch"],
         "confidence": result["confidence"],
+        "scoreMargin": result["scoreMargin"],
+        "confidenceTier": result["confidenceTier"],
+        "needsPharmacistReview": result["needsPharmacistReview"],
+        "contextBoostApplied": result["contextBoostApplied"],
         "topSuggestions": result["topSuggestions"],
     }
 

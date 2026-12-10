@@ -178,18 +178,30 @@ export function parseDurationDays(durationStr: string): number {
   return num || 7;
 }
 
+const normalizeStrength = (s?: string) =>
+  (s || '').toLowerCase().replace(/\s+/g, '').trim();
+
+const normalizeForm = (f?: string) =>
+  (f || '').toLowerCase().trim();
+
 /**
- * Computes alternative generic comparison matrix for a specific medicine item
+ * Computes alternative generic comparison matrix for a specific medicine item.
+ * Defaults to same generic + same strength + same dosage form unless includeOtherStrengths is true.
  */
 export function getAlternativeComparison(
   genericNameOrId: string,
-  prescribedBrandName: string
+  prescribedBrandName: string,
+  itemStrength?: string,
+  itemForm?: string,
+  includeOtherStrengths = false
 ): AlternativeComparison | null {
   const allBrands = getAllBrandMedicines();
   const allGenerics = getAllGenericDrugs();
 
   const gName = (genericNameOrId || '').toLowerCase().trim();
   const bName = (prescribedBrandName || '').toLowerCase().trim();
+  const targetStrength = normalizeStrength(itemStrength);
+  const targetForm = normalizeForm(itemForm);
 
   // Find Generic
   const generic = allGenerics.find(
@@ -199,110 +211,142 @@ export function getAlternativeComparison(
       (gName.length > 2 && gName.includes((g.genericName || '').toLowerCase()))
   );
 
-  // Find Prescribed Brand
-  let prescribed = allBrands.find(
+  // Find Prescribed Brand (prefer exact strength match if multiple variants exist)
+  const brandCandidates = allBrands.filter(
     (b) => (b.brandName || '').toLowerCase() === bName
   );
+  let prescribed =
+    (targetStrength
+      ? brandCandidates.find((b) => normalizeStrength(b.strength) === targetStrength)
+      : undefined) || brandCandidates[0];
 
   if (!prescribed && generic) {
-    prescribed = allBrands.find((b) => b.genericId === generic.id) || {
-      id: `temp-${Date.now()}`,
-      brandName: prescribedBrandName || 'Prescribed Drug',
-      strength: 'Standard',
-      form: 'Tablet',
-      manufacturer: 'Prescribed Pharma',
-      unitPrice: 10.0,
-      genericId: generic.id,
-    };
+    const genericBrands = allBrands.filter((b) => b.genericId === generic.id);
+    const sameStrengthGeneric = targetStrength
+      ? genericBrands.find((b) => normalizeStrength(b.strength) === targetStrength)
+      : undefined;
+    prescribed = sameStrengthGeneric || genericBrands[0];
   }
 
   if (!generic || !prescribed) return null;
 
-  // Find all brands belonging to this generic compound
-  const matchingBrands = allBrands.filter((b) => b.genericId === generic.id);
+  const refStrength = targetStrength || normalizeStrength(prescribed.strength);
+  const refForm = targetForm || normalizeForm(prescribed.form);
 
-  if (matchingBrands.length === 0) return null;
+  // All brands belonging to this generic compound
+  const allGenericBrands = allBrands.filter((b) => b.genericId === generic.id);
+  if (allGenericBrands.length === 0) return null;
 
-  // Find lowest price
+  const exactMatches = allGenericBrands.filter((b) => {
+    const strengthMatch = !refStrength || normalizeStrength(b.strength) === refStrength;
+    const formMatch = !refForm || normalizeForm(b.form) === refForm;
+    return strengthMatch && formMatch;
+  });
+
+  const otherStrengthAlternativesCount = Math.max(0, allGenericBrands.length - exactMatches.length);
+  const matchingBrands = includeOtherStrengths
+    ? allGenericBrands
+    : exactMatches.length > 0
+    ? exactMatches
+    : [prescribed];
+
+  const prescribedPrice = prescribed.unitPrice;
   const lowestPrice = Math.min(...matchingBrands.map((b) => b.unitPrice));
   const lowestBrand = matchingBrands.find((b) => b.unitPrice === lowestPrice) || matchingBrands[0];
 
-  const prescribedPrice = prescribed.unitPrice;
-
   const allAlternatives = matchingBrands.map((b) => {
+    const isSameStrengthAndForm =
+      (!refStrength || normalizeStrength(b.strength) === refStrength) &&
+      (!refForm || normalizeForm(b.form) === refForm);
     const savingsPerUnit = Math.max(0, prescribedPrice - b.unitPrice);
-    const savingsPercentage = prescribedPrice > 0 ? Math.round((savingsPerUnit / prescribedPrice) * 100) : 0;
+    const savingsPercentage =
+      prescribedPrice > 0 ? Math.round((savingsPerUnit / prescribedPrice) * 100) : 0;
 
     return {
       ...b,
       savingsPerUnit: Math.round(savingsPerUnit * 100) / 100,
       savingsPercentage,
-      isPrescribedBrand: (b.brandName || '').toLowerCase() === (prescribed?.brandName || '').toLowerCase(),
-      isLowestPrice: b.unitPrice === lowestPrice,
+      isPrescribedBrand: b.id === prescribed!.id,
+      isLowestPrice: b.unitPrice === lowestPrice && isSameStrengthAndForm,
+      isSameStrengthAndForm,
     };
   });
 
-  // Sort: prescribed brand first, then cheapest alternatives
+  // Sort: prescribed brand first, then same-strength equivalents by price ascending
   allAlternatives.sort((a, b) => {
     if (a.isPrescribedBrand) return -1;
     if (b.isPrescribedBrand) return 1;
+    if (a.isSameStrengthAndForm !== b.isSameStrengthAndForm) {
+      return a.isSameStrengthAndForm ? -1 : 1;
+    }
     return a.unitPrice - b.unitPrice;
   });
 
+  const sameStrengthLowest = Math.min(
+    ...allAlternatives.filter((a) => a.isSameStrengthAndForm).map((a) => a.unitPrice),
+    prescribedPrice
+  );
   const maxSavingsPercentage =
-    prescribedPrice > 0 ? Math.round(((prescribedPrice - lowestPrice) / prescribedPrice) * 100) : 0;
+    prescribedPrice > 0
+      ? Math.max(0, Math.round(((prescribedPrice - sameStrengthLowest) / prescribedPrice) * 100))
+      : 0;
 
   return {
     prescribedBrand: prescribed,
     generic,
     allAlternatives,
+    otherStrengthAlternativesCount,
     lowestPriceBrand: lowestBrand,
     maxSavingsPercentage,
   };
 }
 
 /**
- * Calculates comprehensive prescription savings summary across all items
+ * Calculates comprehensive prescription savings summary across comparable items.
+ * Excludes items not found in the database and only compares same-strength, same-form equivalents.
  */
 export function calculatePrescriptionSavings(
   prescription: PrescriptionRecord,
   overrideDurationDays?: number
 ): PrescriptionSavingsSummary {
-  const allBrands = getAllBrandMedicines();
-  const allGenerics = getAllGenericDrugs();
-
   let totalPrescribedCost = 0;
   let totalOptimalGenericCost = 0;
+  let comparedCount = 0;
 
   const itemsComparison = (prescription.parsedItems || []).map((item) => {
     const dailyDoseUnits = parseDailyDoseCount(item.dosageSchedule);
     const durationDays = overrideDurationDays || parseDurationDays(item.duration);
     const totalUnits = dailyDoseUnits * durationDays;
 
-    const itemBrand = (item.matchedBrand || '').toLowerCase().trim();
-    const itemGeneric = (item.matchedGeneric || '').toLowerCase().trim();
-
-    // Find prescribed brand
-    const prescribedBrand =
-      allBrands.find((b) => (b.brandName || '').toLowerCase() === itemBrand) ||
-      allBrands.find((b) => itemBrand.length > 2 && itemBrand.includes((b.brandName || '').toLowerCase()));
-
-    const generic = allGenerics.find(
-      (g) =>
-        (g.genericName || '').toLowerCase() === itemGeneric ||
-        (prescribedBrand && prescribedBrand.genericId === g.id)
+    const comparison = getAlternativeComparison(
+      item.matchedGeneric,
+      item.matchedBrand,
+      item.strength,
+      item.form,
+      false
     );
 
-    let optimalAlternative: BrandMedicine | undefined;
-    if (generic) {
-      const candidates = allBrands.filter((b) => b.genericId === generic.id);
-      if (candidates.length > 0) {
-        optimalAlternative = candidates.reduce((min, b) => (b.unitPrice < min.unitPrice ? b : min), candidates[0]);
-      }
+    if (!comparison) {
+      return {
+        item,
+        prescribedBrand: undefined,
+        optimalAlternative: undefined,
+        dailyDoseUnits,
+        durationDays,
+        totalUnits,
+        originalCost: 0,
+        alternativeCost: 0,
+        itemSavingsBDT: 0,
+      };
     }
 
-    const unitPricePrescribed = prescribedBrand ? prescribedBrand.unitPrice : 8.0;
-    const unitPriceAlternative = optimalAlternative ? optimalAlternative.unitPrice : unitPricePrescribed;
+    comparedCount += 1;
+    const { prescribedBrand, lowestPriceBrand } = comparison;
+    const unitPricePrescribed = prescribedBrand.unitPrice;
+    // Never let optimal alternative cost exceed prescribed brand
+    const effectiveAlt =
+      lowestPriceBrand.unitPrice <= unitPricePrescribed ? lowestPriceBrand : prescribedBrand;
+    const unitPriceAlternative = effectiveAlt.unitPrice;
 
     const originalCost = Math.round(unitPricePrescribed * totalUnits * 100) / 100;
     const alternativeCost = Math.round(unitPriceAlternative * totalUnits * 100) / 100;
@@ -314,7 +358,7 @@ export function calculatePrescriptionSavings(
     return {
       item,
       prescribedBrand,
-      optimalAlternative,
+      optimalAlternative: effectiveAlt,
       dailyDoseUnits,
       durationDays,
       totalUnits,
@@ -324,9 +368,14 @@ export function calculatePrescriptionSavings(
     };
   });
 
-  const totalSavingsBDT = Math.max(0, Math.round((totalPrescribedCost - totalOptimalGenericCost) * 100) / 100);
+  const totalSavingsBDT = Math.max(
+    0,
+    Math.round((totalPrescribedCost - totalOptimalGenericCost) * 100) / 100
+  );
   const savingsPercentage =
-    totalPrescribedCost > 0 ? Math.round((totalSavingsBDT / totalPrescribedCost) * 1000) / 10 : 0;
+    totalPrescribedCost > 0
+      ? Math.round((totalSavingsBDT / totalPrescribedCost) * 1000) / 10
+      : 0;
 
   return {
     prescriptionId: prescription.id,
@@ -335,6 +384,7 @@ export function calculatePrescriptionSavings(
     totalSavingsBDT,
     savingsPercentage,
     itemCount: prescription.parsedItems.length,
+    comparedCount,
     itemsComparison,
   };
 }

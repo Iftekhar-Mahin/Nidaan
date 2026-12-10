@@ -31,14 +31,16 @@ export function Navbar() {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
 
   const navLinks = [
-    { href: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
     { href: '/scan', label: t('nav.scan'), icon: Scan },
+    { href: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard, requiresAuth: true },
     { href: '/admin', label: t('nav.admin'), icon: ShieldAlert, requiresRole: ['ADMIN', 'PHARMACIST'] },
   ];
 
-  const filteredLinks = navLinks.filter(
-    (link) => !link.requiresRole || (user && link.requiresRole.includes(user.role))
-  );
+  const filteredLinks = navLinks.filter((link) => {
+    if (link.requiresAuth && !user) return false;
+    if (link.requiresRole && (!user || !link.requiresRole.includes(user.role))) return false;
+    return true;
+  });
 
   return (
     <header className="sticky top-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 transition-colors">
@@ -46,21 +48,16 @@ export function Navbar() {
         <div className="flex items-center justify-between h-16">
           
           {/* Logo & Brand */}
-          <Link href="/" className="flex items-center gap-3 group">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-700 to-brand-500 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
-              <Stethoscope className="w-6 h-6" />
+          <Link href="/" className="flex items-center gap-2.5 group">
+            <div className="w-9 h-9 rounded-xl bg-brand-600 flex items-center justify-center text-white shadow-xs group-hover:bg-brand-700 transition-colors">
+              <Stethoscope className="w-5 h-5" />
             </div>
-            <div className="flex flex-col">
-              <div className="flex items-center gap-1.5">
-                <span className="font-heading font-extrabold text-xl tracking-tight text-slate-900 dark:text-white">
-                  Nidaan
-                </span>
-                <span className="font-bangla font-bold text-lg text-brand-600 dark:text-brand-400">
-                  (নিদান)
-                </span>
-              </div>
-              <span className="text-[10px] text-slate-500 dark:text-slate-400 tracking-wider uppercase font-semibold hidden sm:inline-block">
-                AI Rx Scanner & Generics
+            <div className="flex items-center gap-1.5">
+              <span className="font-heading font-extrabold text-xl tracking-tight text-slate-900 dark:text-white">
+                Nidaan
+              </span>
+              <span className="font-bangla font-bold text-base text-brand-600 dark:text-brand-400">
+                (নিদান)
               </span>
             </div>
           </Link>
@@ -94,10 +91,17 @@ export function Navbar() {
             <button
               onClick={toggleLanguage}
               title={language === 'bn' ? 'Switch to English' : 'বাংলায় দেখুন'}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500 transition-colors shadow-xs"
+              aria-label="Toggle language between Bangla and English"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500 transition-colors"
             >
               <Globe className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
-              <span>{language === 'bn' ? 'বাং' : 'EN'}</span>
+              <span className={language === 'bn' ? 'text-brand-600 dark:text-brand-400 font-bold' : 'text-slate-400'}>
+                বাংলা
+              </span>
+              <span className="text-slate-300 dark:text-slate-600">|</span>
+              <span className={language === 'en' ? 'text-brand-600 dark:text-brand-400 font-bold' : 'text-slate-400'}>
+                EN
+              </span>
             </button>
 
             {/* Dark/Light Mode Toggle */}

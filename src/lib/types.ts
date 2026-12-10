@@ -95,7 +95,9 @@ export interface AlternativeComparison {
     savingsPercentage: number;
     isPrescribedBrand: boolean;
     isLowestPrice: boolean;
+    isSameStrengthAndForm: boolean;
   })[];
+  otherStrengthAlternativesCount: number;
   lowestPriceBrand: BrandMedicine;
   maxSavingsPercentage: number;
 }
@@ -107,6 +109,7 @@ export interface PrescriptionSavingsSummary {
   totalSavingsBDT: number;
   savingsPercentage: number;
   itemCount: number;
+  comparedCount: number;
   itemsComparison: {
     item: ParsedMedicineItem;
     prescribedBrand?: BrandMedicine;
